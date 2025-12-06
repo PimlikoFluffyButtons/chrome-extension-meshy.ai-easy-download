@@ -10,12 +10,11 @@
   log('loaded');
 
   // --- helpers ---
-  function getToolbar() {
-    return document.querySelector('div.absolute.-top-4.left-1\\/2.flex-none.-translate-x-1\\/2');
-  }
-
-  function getInsertPoint(toolbar) {
-    return toolbar.querySelector('div > div:nth-child(6)');
+  function findDownloadButton() {
+    // anchor on the download icon SVG path - this is stable
+    const downloadPath = document.querySelector('path[d^="M4.933 6.272h1.06V2.938"]');
+    if (!downloadPath) return null;
+    return downloadPath.closest('button');
   }
 
   function slugify(text) {
@@ -85,27 +84,34 @@
 
   // --- main ---
   function injectButtons(taskId, model) {
-    const toolbar = getToolbar();
-    if (!toolbar) return;
+    const downloadBtn = findDownloadButton();
+    if (!downloadBtn) {
+      log('download button not found');
+      return;
+    }
 
-    const existingBtn = toolbar.querySelector('.meshy-dl-btn');
-    if (existingBtn?.dataset.taskId === taskId) return;
+    // check if already injected for this task
+    const existing = document.querySelector(`.meshy-dl-btn[data-task-id="${taskId}"]`);
+    if (existing) return;
 
     // remove old buttons
-    toolbar.querySelectorAll('.meshy-dl-btn').forEach(b => b.remove());
+    document.querySelectorAll('.meshy-dl-btn').forEach(b => b.remove());
 
-    const insertPoint = getInsertPoint(toolbar);
-    if (!insertPoint) return;
+    // find container to insert after (walk up to the div that's a toolbar child)
+    let container = downloadBtn.parentElement;
+    while (container && container.parentElement) {
+      if (container.parentElement.children.length >= 5) break;
+      container = container.parentElement;
+    }
+    if (!container) return;
 
     const safeName = slugify(model.name || 'model');
-
-    // insert both buttons (stl first, then glb - they appear in reverse order)
     const glbBtn = createButton('glb', model, taskId, safeName);
     const stlBtn = createButton('stl', model, taskId, safeName);
 
-    stlBtn.style.margin = '0 8px';
-    insertPoint.parentNode.insertBefore(glbBtn, insertPoint.nextSibling);
-    insertPoint.parentNode.insertBefore(stlBtn, glbBtn.nextSibling);
+    stlBtn.style.marginLeft = '8px';
+    container.parentNode.insertBefore(glbBtn, container.nextSibling);
+    container.parentNode.insertBefore(stlBtn, glbBtn.nextSibling);
 
     log('buttons inserted for:', taskId, model.size);
   }
