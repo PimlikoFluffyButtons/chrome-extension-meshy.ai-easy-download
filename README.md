@@ -36,6 +36,16 @@ chrome extension that adds download buttons to meshy.ai for quick GLB/STL export
 - content script injects download buttons into viewer toolbar
 - STL conversion happens client-side using lightweight GLB parser
 
+## privacy
+
+this extension:
+- does **not** collect any personal data
+- does **not** track browsing activity
+- does **not** transmit data to external servers
+- stores only temporary model metadata locally (cleared on browser close)
+
+all processing happens entirely in your browser.
+
 ## disclaimer
 
 this is an unofficial extension and is not affiliated with Meshy Inc.
