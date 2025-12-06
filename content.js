@@ -83,10 +83,15 @@
   }
 
   // --- main ---
-  function injectButtons(taskId, model) {
+  function injectButtons(taskId, model, retries = 5) {
     const downloadBtn = findDownloadButton();
     if (!downloadBtn) {
-      log('download button not found');
+      if (retries > 0) {
+        log('download button not found, retrying...', retries);
+        setTimeout(() => injectButtons(taskId, model, retries - 1), 500);
+      } else {
+        log('download button not found after retries');
+      }
       return;
     }
 
@@ -97,21 +102,20 @@
     // remove old buttons
     document.querySelectorAll('.meshy-dl-btn').forEach(b => b.remove());
 
-    // find container to insert after (walk up to the div that's a toolbar child)
-    let container = downloadBtn.parentElement;
-    while (container && container.parentElement) {
-      if (container.parentElement.children.length >= 5) break;
-      container = container.parentElement;
+    // walk up to find the wrapper div.relative.inline-flex
+    const wrapper = downloadBtn.closest('div.relative.inline-flex');
+    if (!wrapper || !wrapper.parentNode) {
+      log('wrapper container not found');
+      return;
     }
-    if (!container) return;
 
     const safeName = slugify(model.name || 'model');
     const glbBtn = createButton('glb', model, taskId, safeName);
     const stlBtn = createButton('stl', model, taskId, safeName);
 
     stlBtn.style.marginLeft = '8px';
-    container.parentNode.insertBefore(glbBtn, container.nextSibling);
-    container.parentNode.insertBefore(stlBtn, glbBtn.nextSibling);
+    wrapper.parentNode.insertBefore(glbBtn, wrapper.nextSibling);
+    wrapper.parentNode.insertBefore(stlBtn, glbBtn.nextSibling);
 
     log('buttons inserted for:', taskId, model.size);
   }
