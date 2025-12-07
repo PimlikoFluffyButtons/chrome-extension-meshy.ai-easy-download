@@ -31,9 +31,10 @@ chrome extension that adds download buttons to meshy.ai for quick GLB/STL export
 
 ## how it works
 
-- background script intercepts task API calls
-- extracts model URL, name, and file size from response
-- content script injects download buttons into viewer toolbar
+- content script intercepts fetch calls to meshy.ai API
+- extracts model URL, name, and file size from API responses
+- caches model data in chrome.storage.local
+- injects download buttons into viewer toolbar
 - STL conversion happens client-side using lightweight GLB parser
 
 ## privacy

@@ -1,22 +1,28 @@
 {
   "manifest_version": 3,
   "name": "Meshy.ai Easy Download",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "adds download buttons to meshy.ai for quick GLB/STL downloads",
   "permissions": [
-    "webRequest",
     "storage"
   ],
   "host_permissions": [
     "https://www.meshy.ai/*",
     "https://api.meshy.ai/*",
-    "https://assets.meshy.ai/*"
+    "https://assets.meshy.ai/*",
+    "http://localhost:8765/*"
   ],
   "content_scripts": [
     {
       "matches": ["https://www.meshy.ai/*"],
       "js": ["glb2stl.js", "content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.meshy.ai/*"],
+      "js": ["content-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "background": {

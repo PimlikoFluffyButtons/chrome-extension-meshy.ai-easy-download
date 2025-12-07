@@ -1,13 +1,73 @@
 (function() {
   'use strict';
 
-  const DEBUG_MODE = false;
+  const DEBUG_MODE = true;
 
   function log(...args) {
     if (DEBUG_MODE) console.log('[meshy-dl]', ...args);
   }
 
   log('loaded');
+
+  // --- storage ---
+  async function getModel(taskId) {
+    const result = await chrome.storage.local.get('models');
+    const models = result.models || {};
+    return models[taskId];
+  }
+
+  async function saveModel(taskId, data) {
+    const result = await chrome.storage.local.get('models');
+    let models = result.models || {};
+
+    const keys = Object.keys(models);
+    if (keys.length >= 50) {
+      delete models[keys[0]];
+    }
+
+    models[taskId] = data;
+    await chrome.storage.local.set({ models });
+  }
+
+  // --- listen for messages from main world script ---
+  function setupMessageListener() {
+    window.addEventListener('message', async (event) => {
+      if (event.source !== window || event.data.type !== 'MESHY_TASK_INTERCEPTED') return;
+
+      const { taskId, modelUrl, name } = event.data;
+      log('received from main world:', taskId);
+
+      const size = await getFileSize(modelUrl);
+      const model = { url: modelUrl, name, size };
+      await saveModel(taskId, model);
+
+      log('cached:', taskId, size);
+      injectButtons(taskId, model);
+    });
+
+    log('message listener installed');
+  }
+
+  // --- file size ---
+  function formatSize(bytes) {
+    if (bytes > 1024 * 1024) {
+      return (bytes / (1024 * 1024)).toFixed(1) + 'MB';
+    } else if (bytes > 1024) {
+      return Math.round(bytes / 1024) + 'KB';
+    }
+    return '';
+  }
+
+  async function getFileSize(url) {
+    try {
+      const response = await fetch(url, { method: 'HEAD' });
+      const bytes = parseInt(response.headers.get('content-length') || '0');
+      return formatSize(bytes);
+    } catch (e) {
+      log('size fetch error:', e.message);
+    }
+    return '';
+  }
 
   // --- helpers ---
   function findDownloadButton() {
@@ -120,10 +180,47 @@
     log('buttons inserted for:', taskId, model.size);
   }
 
+  // --- url monitoring ---
+  function extractTaskIdFromUrl() {
+    const match = window.location.pathname.match(/\/workspace\/([a-f0-9-]+)$/);
+    return match ? match[1] : null;
+  }
+
+  async function checkUrlForModel() {
+    const taskId = extractTaskIdFromUrl();
+    if (!taskId) return;
+
+    const model = await getModel(taskId);
+    if (model) {
+      log('found cached model for current url:', taskId);
+      injectButtons(taskId, model);
+    } else {
+      log('no cached model for:', taskId);
+    }
+  }
+
+  // watch for url changes (spa navigation)
+  let lastUrl = location.href;
+  new MutationObserver(() => {
+    const url = location.href;
+    if (url !== lastUrl) {
+      lastUrl = url;
+      log('url changed:', url);
+      checkUrlForModel();
+    }
+  }).observe(document, { subtree: true, childList: true });
+
   // --- init ---
   function init() {
+    setupMessageListener();
+
+    // check current url on load
+    setTimeout(() => checkUrlForModel(), 1000);
+
+    // listen for messages from background (keeping for backwards compat)
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg.action === 'refresh' && msg.taskId && msg.model) {
+        log('received message from background:', msg.taskId);
         injectButtons(msg.taskId, msg.model);
       }
     });
