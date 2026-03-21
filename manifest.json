@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meshy.ai Easy Download",
-  "version": "1.0.3",
+  "version": "2.0.0",
   "description": "adds download buttons to meshy.ai for quick GLB/STL downloads",
   "permissions": [
     "storage"
