@@ -217,14 +217,7 @@
     // check current url on load
     setTimeout(() => checkUrlForModel(), 1000);
 
-    // listen for messages from background (keeping for backwards compat)
-    chrome.runtime.onMessage.addListener((msg) => {
-      if (msg.action === 'refresh' && msg.taskId && msg.model) {
-        log('received message from background:', msg.taskId);
-        injectButtons(msg.taskId, msg.model);
-      }
-    });
-  }
+}
 
   init();
 })();

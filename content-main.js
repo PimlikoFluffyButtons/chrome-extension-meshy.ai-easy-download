@@ -11,11 +11,6 @@
     const response = await originalFetch.apply(this, args);
     const url = typeof args[0] === 'string' ? args[0] : args[0]?.url;
 
-    // log ALL api.meshy.ai calls
-    if (url && url.includes('api.meshy.ai')) {
-      log('fetch call:', url);
-    }
-
     // intercept task api calls
     if (url && url.match(/api\.meshy\.ai\/web\/v2\/tasks\/([a-f0-9-]+)/)) {
       const taskId = url.match(/\/tasks\/([a-f0-9-]+)/)[1];

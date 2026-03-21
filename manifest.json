@@ -9,8 +9,7 @@
   "host_permissions": [
     "https://www.meshy.ai/*",
     "https://api.meshy.ai/*",
-    "https://assets.meshy.ai/*",
-    "http://localhost:8765/*"
+    "https://assets.meshy.ai/*"
   ],
   "content_scripts": [
     {
@@ -25,9 +24,6 @@
       "world": "MAIN"
     }
   ],
-  "background": {
-    "service_worker": "background.js"
-  },
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
