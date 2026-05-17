@@ -133,9 +133,18 @@
     return buffer;
   }
 
-  window.glb2stl = async function(glbUrl) {
-    const response = await fetch(glbUrl);
-    const buffer = await response.arrayBuffer();
+  window.glb2stl = async function(source) {
+    let buffer;
+    if (source instanceof ArrayBuffer) {
+      buffer = source;
+    } else if (typeof source === 'string') {
+      const response = await fetch(source);
+      buffer = await response.arrayBuffer();
+    } else if (source && source.buffer instanceof ArrayBuffer) {
+      buffer = source.buffer;
+    } else {
+      throw new Error('glb2stl: expected URL string or ArrayBuffer');
+    }
     const { json, bin } = parseGLB(buffer);
     const { positions, indices } = extractMeshData(json, bin);
     return createSTL(positions, indices);

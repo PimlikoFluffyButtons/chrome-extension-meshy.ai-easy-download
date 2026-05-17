@@ -1,223 +1,323 @@
-(function() {
+// Isolated content script: UI + bridge to MAIN world.
+// Injects GLB/STL buttons inside Meshy's viewer-bottom-bar (next to the native
+// download button). Falls back to a floating panel if the bar isn't found.
+
+(function () {
   'use strict';
-
-  const DEBUG_MODE = true;
-
-  function log(...args) {
-    if (DEBUG_MODE) console.log('[meshy-dl]', ...args);
-  }
-
+  const TAG = '[meshy-dl]';
+  function log(...a) { console.log(TAG, ...a); }
   log('loaded');
 
-  // --- storage ---
-  async function getModel(taskId) {
-    const result = await chrome.storage.local.get('models');
-    const models = result.models || {};
-    return models[taskId];
-  }
+  const exporterUrls = {
+    glb: chrome.runtime.getURL('vendor/gltf-exporter.js'),
+    stl: chrome.runtime.getURL('vendor/stl-exporter.js'),
+  };
 
-  async function saveModel(taskId, data) {
-    const result = await chrome.storage.local.get('models');
-    let models = result.models || {};
+  window.postMessage({ type: 'MESHY_DL_SETUP', exporterUrls }, '*');
 
-    const keys = Object.keys(models);
-    if (keys.length >= 50) {
-      delete models[keys[0]];
+  let hasScene = false;
+  let meshCount = 0;
+  const pending = new Map();
+
+  // ---------- bridge ----------
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window) return;
+    const m = ev.data;
+    if (!m || typeof m !== 'object') return;
+
+    if (m.type === 'MESHY_DL_STATUS') {
+      hasScene = !!m.hasScene;
+      meshCount = m.meshCount || 0;
+      updateUI();
     }
 
-    models[taskId] = data;
-    await chrome.storage.local.set({ models });
+    if (m.type === 'MESHY_DL_RESULT') {
+      const p = pending.get(m.requestId);
+      if (!p) return;
+      pending.delete(m.requestId);
+      if (m.ok) p.resolve(m);
+      else p.reject(new Error(m.error || 'export failed'));
+    }
+  });
+
+  function probeScene() {
+    window.postMessage({ type: 'MESHY_DL_PROBE' }, '*');
   }
 
-  // --- listen for messages from main world script ---
-  function setupMessageListener() {
-    window.addEventListener('message', async (event) => {
-      if (event.source !== window || event.data.type !== 'MESHY_TASK_INTERCEPTED') return;
-
-      const { taskId, modelUrl, name } = event.data;
-      log('received from main world:', taskId);
-
-      const size = await getFileSize(modelUrl);
-      const model = { url: modelUrl, name, size };
-      await saveModel(taskId, model);
-
-      log('cached:', taskId, size);
-      injectButtons(taskId, model);
+  function requestExport(format) {
+    const requestId = 'r' + Date.now() + Math.random().toString(36).slice(2, 6);
+    return new Promise((resolve, reject) => {
+      pending.set(requestId, { resolve, reject });
+      window.postMessage({ type: 'MESHY_DL_EXPORT', requestId, format }, '*');
+      setTimeout(() => {
+        if (pending.has(requestId)) {
+          pending.delete(requestId);
+          reject(new Error('export timeout (60s)'));
+        }
+      }, 60000);
     });
-
-    log('message listener installed');
   }
 
-  // --- file size ---
-  function formatSize(bytes) {
-    if (bytes > 1024 * 1024) {
-      return (bytes / (1024 * 1024)).toFixed(1) + 'MB';
-    } else if (bytes > 1024) {
-      return Math.round(bytes / 1024) + 'KB';
-    }
-    return '';
-  }
-
-  async function getFileSize(url) {
-    try {
-      const response = await fetch(url, { method: 'HEAD' });
-      const bytes = parseInt(response.headers.get('content-length') || '0');
-      return formatSize(bytes);
-    } catch (e) {
-      log('size fetch error:', e.message);
-    }
-    return '';
-  }
-
-  // --- helpers ---
-  function findDownloadButton() {
-    // anchor on the download icon SVG path - this is stable
-    const downloadPath = document.querySelector('path[d^="M4.933 6.272h1.06V2.938"]');
-    if (!downloadPath) return null;
-    return downloadPath.closest('button');
-  }
+  // ---------- helpers ----------
 
   function slugify(text) {
-    return text.replace(/[^a-zA-Z0-9\s]/g, '').replace(/\s+/g, '-').substring(0, 50);
+    if (!text) return 'model';
+    return (text + '')
+      .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+      .replace(/\s+/g, '-')
+      .substring(0, 60) || 'model';
   }
 
-  // --- download ---
-  function downloadBuffer(buffer, filename) {
-    const blob = new Blob([buffer], { type: 'application/octet-stream' });
+  function readFromSelector(sel) {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const t = (el.textContent || '').trim();
+    return t || null;
+  }
+
+  function guessFilenameBase() {
+    const path = location.pathname;
+
+    // /workspace* → имя модели в info-панели вьюпорта.
+    // Структурный признак: внутри #viewport есть строка-флекс
+    // (.flex.justify-between.gap-4) с .text-xs > .text-label-base — это и есть
+    // название. Сначала ищем по этому "якорю", потом более общие fallback'и.
+    if (/\/workspace(\/|$)/.test(path)) {
+      const candidates = [
+        '#viewport .flex.justify-between.gap-4 .text-xs > .text-label-base',
+        '#viewport .text-xs > .text-label-base',
+        '#viewport .text-label-base',
+      ];
+      for (const sel of candidates) {
+        const els = document.querySelectorAll(sel);
+        for (const el of els) {
+          const t = (el.textContent || '').trim();
+          // фильтруем пустые/служебные подписи
+          if (t && t.length >= 2 && t.length <= 200) return slugify(t);
+        }
+      }
+    }
+
+    // /3d-models/* → берём из h1.text-label-title
+    if (/\/3d-models(\/|$)/.test(path)) {
+      const name = readFromSelector('h1.text-label-title');
+      if (name) return slugify(name);
+    }
+
+    // fallback: page title
+    const titleText = (document.title || '').replace(/\s*[\|\-—].*$/, '').trim();
+    if (titleText && titleText.length > 2 && !/^meshy/i.test(titleText)) {
+      return slugify(titleText);
+    }
+    const idMatch = path.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+    if (idMatch) return 'meshy_' + idMatch[1].slice(0, 8);
+    const last = path.split('/').filter(Boolean).pop();
+    return slugify(last || 'meshy_model');
+  }
+
+  function downloadBuffer(buffer, filename, mime) {
+    const blob = new Blob([buffer], { type: mime || 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  async function downloadGLB(url, filename) {
-    const res = await fetch(url);
-    const buffer = await res.arrayBuffer();
-    downloadBuffer(buffer, filename);
+  function base64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const buf = new ArrayBuffer(bin.length);
+    const u8 = new Uint8Array(buf);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return buf;
   }
 
-  async function downloadSTL(url, filename) {
+  // ---------- actions ----------
+
+  async function doDownload(format) {
+    const base = guessFilenameBase();
+    setBusy(format, true);
+    setStatus('экспорт ' + format.toUpperCase() + '…', 'busy');
     try {
-      const stlBuffer = await window.glb2stl(url);
-      downloadBuffer(stlBuffer, filename);
+      const res = await requestExport(format);
+      if (res.kind === 'gltf') {
+        downloadBuffer(new TextEncoder().encode(res.json), base + '.gltf', 'model/gltf+json');
+        setStatus('✓ GLTF сохранён', 'ok');
+      } else if (res.kind === 'stl') {
+        const buf = base64ToArrayBuffer(res.base64);
+        downloadBuffer(buf, base + '.stl', 'model/stl');
+        setStatus('✓ STL сохранён (' + (buf.byteLength >> 10) + ' KB)', 'ok');
+      } else {
+        const buf = base64ToArrayBuffer(res.base64);
+        downloadBuffer(buf, base + '.glb', 'model/gltf-binary');
+        setStatus('✓ GLB сохранён (' + (buf.byteLength >> 10) + ' KB)', 'ok');
+      }
     } catch (e) {
-      log('stl conversion failed:', e.message);
-      alert('STL conversion failed: ' + e.message);
+      log('download error:', e);
+      setStatus('✗ ' + e.message, 'err');
+    } finally {
+      setBusy(format, false);
     }
   }
 
-  // --- button ---
-  function createButton(format, model, taskId, safeName) {
-    const sizeText = model.size ? ` ${model.size}` : '';
-    const filename = `${safeName}_${taskId}.${format}`;
-    const isSTL = format === 'stl';
+  // ---------- UI: inline buttons in viewer-bottom-bar + floating fallback ----------
 
-    const btn = document.createElement('a');
-    btn.href = '#';
-    btn.className = 'meshy-dl-btn';
-    btn.dataset.taskId = taskId;
-    btn.dataset.format = format;
-    btn.style.textDecoration = 'none';
-    btn.innerHTML = `
-      <button type="button" style="background: linear-gradient(135deg, ${isSTL ? '#EC4899' : '#8B5CF6'} 0%, ${isSTL ? '#F472B6' : '#A855F7'} 100%); border: none;" class="group/button inline-flex items-center justify-center font-medium whitespace-nowrap transition duration-100 ease-out select-none px-3 h-7 rounded-lg gap-1.5 text-xs active:opacity-70 text-white hover:opacity-90 cursor-pointer">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M4.933 6.272h1.06V2.938c0-.366.3-.666.667-.666h2.667c.366 0 .666.3.666.666v3.334h1.06c.594 0 .894.72.474 1.14l-3.06 3.06a.665.665 0 0 1-.94 0l-3.06-3.06c-.42-.42-.127-1.14.466-1.14Zm-1.6 6.395c0 .366.3.666.667.666h8c.367 0 .667-.3.667-.666 0-.367-.3-.667-.667-.667H4c-.367 0-.667.3-.667.667Z" fill="white"/>
-        </svg>
-        <span>.${format}${isSTL ? '' : sizeText}</span>
-      </button>
-    `;
+  const BTN_CLASS = 'meshy-dl-btn';
+  let statusEl = null;
+  let floatingPanel = null;
 
-    btn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (isSTL) {
-        downloadSTL(model.url, filename);
-      } else {
-        downloadGLB(model.url, filename);
+  function buildInlineGroup() {
+    const wrap = document.createElement('div');
+    wrap.className = 'border-bg-translucent flex items-center justify-center overflow-hidden rounded-xl border bg-gradient-to-b from-[#2E2E2E] to-[#262626] gap-2 p-2';
+    wrap.dataset.meshyDl = 'inline';
+
+    wrap.appendChild(makeInlineBtn('glb', 'GLB', '#8B5CF6', '#A855F7'));
+    wrap.appendChild(makeDivider());
+    wrap.appendChild(makeInlineBtn('stl', 'STL', '#EC4899', '#F472B6'));
+    return wrap;
+  }
+
+  function makeInlineBtn(format, label, c1, c2) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = BTN_CLASS + ' group/button inline-flex items-center justify-center font-medium whitespace-nowrap transition duration-100 ease-out select-none px-3 h-7 rounded-lg gap-1.5 text-xs active:opacity-70 text-white border-0 cursor-pointer';
+    b.dataset.format = format;
+    b.style.background = 'linear-gradient(135deg,' + c1 + ' 0%,' + c2 + ' 100%)';
+
+    // download icon (reuse Meshy's path so it looks native)
+    b.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+        '<path d="M4.933 6.272h1.06V2.938c0-.366.3-.666.667-.666h2.667c.366 0 .666.3.666.666v3.334h1.06c.594 0 .894.72.474 1.14l-3.06 3.06a.665.665 0 0 1-.94 0l-3.06-3.06c-.42-.42-.127-1.14.466-1.14Zm-1.6 6.395c0 .366.3.666.667.666h8c.367 0 .667-.3.667-.666 0-.367-.3-.667-.667-.667H4c-.367 0-.667.3-.667.667Z" fill="white"/>' +
+      '</svg>' +
+      '<span>' + label + '</span>';
+
+    b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); doDownload(format); };
+    return b;
+  }
+
+  function makeDivider() {
+    const d = document.createElement('div');
+    d.className = 'toolbar-divider border-bg-border h-3 rounded-full border-l-2';
+    return d;
+  }
+
+  function findViewerBar() {
+    return document.querySelector('[data-testid="viewer-bottom-bar"]');
+  }
+
+  function injectIntoViewerBar() {
+    const bar = findViewerBar();
+    if (!bar) return false;
+    // remove our previous inline group if any
+    bar.querySelectorAll('[data-meshy-dl="inline"]').forEach(n => n.remove());
+    const group = buildInlineGroup();
+    bar.appendChild(group);
+    log('buttons inserted into viewer-bottom-bar');
+    return true;
+  }
+
+  function ensureFloatingPanel() {
+    if (floatingPanel) return;
+    floatingPanel = document.createElement('div');
+    floatingPanel.id = 'meshy-dl-floating';
+    floatingPanel.style.cssText = [
+      'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483647',
+      'display:flex', 'flex-direction:column', 'gap:6px', 'min-width:180px',
+      'background:rgba(20,20,24,0.92)', 'color:#fff',
+      'padding:10px 12px', 'border-radius:12px',
+      'box-shadow:0 6px 20px rgba(0,0,0,0.5)',
+      'font:12px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
+    ].join(';');
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;align-items:center';
+    row.appendChild(makeInlineBtn('glb', 'GLB', '#8B5CF6', '#A855F7'));
+    row.appendChild(makeInlineBtn('stl', 'STL', '#EC4899', '#F472B6'));
+    const close = document.createElement('span');
+    close.textContent = '✕';
+    close.title = 'скрыть';
+    close.style.cssText = 'margin-left:auto;cursor:pointer;opacity:0.6;padding:0 4px';
+    close.onclick = () => { floatingPanel.remove(); floatingPanel = null; statusEl = null; };
+    row.appendChild(close);
+    floatingPanel.appendChild(row);
+
+    const s = document.createElement('div');
+    s.style.cssText = 'min-height:14px;opacity:0.85;font-size:11px';
+    floatingPanel.appendChild(s);
+    statusEl = s;
+    document.body.appendChild(floatingPanel);
+  }
+
+  function setStatus(text, kind) {
+    if (!statusEl) return;
+    statusEl.textContent = text || '';
+    statusEl.style.color = kind === 'err' ? '#fca5a5'
+                         : kind === 'warn' ? '#fcd34d'
+                         : kind === 'ok' ? '#86efac'
+                         : kind === 'busy' ? '#93c5fd'
+                         : '#fff';
+    if (kind === 'ok' || kind === 'err') {
+      setTimeout(() => { if (statusEl && statusEl.textContent === text) statusEl.textContent = ''; }, 6000);
+    }
+  }
+
+  function setBusy(format, busy) {
+    document.querySelectorAll('.' + BTN_CLASS + '[data-format="' + format + '"]').forEach(b => {
+      b.disabled = busy;
+      b.style.opacity = busy ? '0.5' : '1';
+      b.style.cursor = busy ? 'wait' : 'pointer';
+    });
+  }
+
+  function updateUI() {
+    if (!hasScene || meshCount === 0) return;
+    const inlineOk = injectIntoViewerBar();
+    if (!inlineOk) {
+      ensureFloatingPanel();
+      if (statusEl && !statusEl.textContent) {
+        setStatus('модель готова (' + meshCount + ' mesh)', 'ok');
       }
-    };
-
-    return btn;
-  }
-
-  // --- main ---
-  function injectButtons(taskId, model, retries = 5) {
-    const downloadBtn = findDownloadButton();
-    if (!downloadBtn) {
-      if (retries > 0) {
-        log('download button not found, retrying...', retries);
-        setTimeout(() => injectButtons(taskId, model, retries - 1), 500);
-      } else {
-        log('download button not found after retries');
-      }
-      return;
-    }
-
-    // check if already injected for this task
-    const existing = document.querySelector(`.meshy-dl-btn[data-task-id="${taskId}"]`);
-    if (existing) return;
-
-    // remove old buttons
-    document.querySelectorAll('.meshy-dl-btn').forEach(b => b.remove());
-
-    // walk up to find the wrapper div.relative.inline-flex
-    const wrapper = downloadBtn.closest('div.relative.inline-flex');
-    if (!wrapper || !wrapper.parentNode) {
-      log('wrapper container not found');
-      return;
-    }
-
-    const safeName = slugify(model.name || 'model');
-    const glbBtn = createButton('glb', model, taskId, safeName);
-    const stlBtn = createButton('stl', model, taskId, safeName);
-
-    stlBtn.style.marginLeft = '8px';
-    wrapper.parentNode.insertBefore(glbBtn, wrapper.nextSibling);
-    wrapper.parentNode.insertBefore(stlBtn, glbBtn.nextSibling);
-
-    log('buttons inserted for:', taskId, model.size);
-  }
-
-  // --- url monitoring ---
-  function extractTaskIdFromUrl() {
-    const match = window.location.pathname.match(/\/workspace\/([a-f0-9-]+)$/);
-    return match ? match[1] : null;
-  }
-
-  async function checkUrlForModel() {
-    const taskId = extractTaskIdFromUrl();
-    if (!taskId) return;
-
-    const model = await getModel(taskId);
-    if (model) {
-      log('found cached model for current url:', taskId);
-      injectButtons(taskId, model);
-    } else {
-      log('no cached model for:', taskId);
     }
   }
 
-  // watch for url changes (spa navigation)
+  // re-inject if Meshy re-renders the bar (SPA navigation, viewer remount)
+  const obs = new MutationObserver(() => {
+    if (!hasScene) return;
+    const bar = findViewerBar();
+    if (bar && !bar.querySelector('[data-meshy-dl="inline"]')) {
+      injectIntoViewerBar();
+    }
+  });
+  obs.observe(document.documentElement, { subtree: true, childList: true });
+
+  // probing
+  let probeTimer = null;
+  function startProbing() {
+    if (probeTimer) return;
+    let ticks = 0;
+    probeTimer = setInterval(() => {
+      probeScene();
+      ticks++;
+      if (ticks > 60) { clearInterval(probeTimer); probeTimer = null; }
+    }, 1000);
+  }
+
+  // SPA url watcher
   let lastUrl = location.href;
   new MutationObserver(() => {
-    const url = location.href;
-    if (url !== lastUrl) {
-      lastUrl = url;
-      log('url changed:', url);
-      checkUrlForModel();
+    if (location.href !== lastUrl) {
+      lastUrl = location.href;
+      log('url changed:', lastUrl);
+      hasScene = false; meshCount = 0;
+      document.querySelectorAll('[data-meshy-dl="inline"]').forEach(n => n.remove());
+      if (floatingPanel) { floatingPanel.remove(); floatingPanel = null; statusEl = null; }
+      startProbing();
     }
   }).observe(document, { subtree: true, childList: true });
 
-  // --- init ---
-  function init() {
-    setupMessageListener();
-
-    // check current url on load
-    setTimeout(() => checkUrlForModel(), 1000);
-
-}
-
-  init();
+  setTimeout(startProbing, 1500);
 })();
